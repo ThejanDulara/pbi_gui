@@ -1,12 +1,14 @@
+import json
 import os
+import re
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify
 from flask_cors import CORS
-from sqlalchemy import select, distinct
+from sqlalchemy import select, distinct, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from db import SessionLocal, engine, Base
-from models import Dashboard
+from models import Dashboard, DEFAULT_DATABASE_LINK
 
 load_dotenv()  # local .env only
 
@@ -20,13 +22,70 @@ CORS(app, resources={r"/api/*": {"origins": frontend_origin}})
 Base.metadata.create_all(bind=engine)
 
 
+def ensure_columns():
+    """Safely add new columns to existing dashboards table on startup."""
+    inspector = inspect(engine)
+    if "dashboards" not in inspector.get_table_names():
+        return
+    cols = {c["name"] for c in inspector.get_columns("dashboards")}
+    with engine.begin() as conn:
+        if "database_link" not in cols:
+            escaped_default = DEFAULT_DATABASE_LINK.replace("'", "''")
+            conn.execute(
+                text(
+                    "ALTER TABLE dashboards "
+                    f"ADD COLUMN database_link VARCHAR(1000) NOT NULL DEFAULT '{escaped_default}'"
+                )
+            )
+        conn.execute(
+            text(
+                "UPDATE dashboards "
+                "SET database_link = :default_link "
+                "WHERE database_link IS NULL OR TRIM(database_link) = '' "
+                "OR database_link = 'https://db.mtmgrouplk.agency/?tab=upload'"
+            ),
+            {"default_link": DEFAULT_DATABASE_LINK},
+        )
+        if "database_updated_by" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE dashboards "
+                    "ADD COLUMN database_updated_by VARCHAR(120) NULL DEFAULT NULL"
+                )
+            )
+        if "refresh_times" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE dashboards "
+                    "ADD COLUMN refresh_times TEXT NULL DEFAULT NULL"
+                )
+            )
+
+
+ensure_columns()
+
+
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):(00|30)$")
+
+
+def parse_refresh_times(raw):
+    if not raw:
+        return []
+    try:
+        items = json.loads(raw) if isinstance(raw, str) else raw
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(items, list):
+        return []
+    cleaned = sorted({str(t).strip() for t in items if TIME_RE.match(str(t).strip())})
+    return cleaned
+
 def get_db():
     db = SessionLocal()
     try:
         yield db
     finally:
         db.close()
-
 
 def bad_request(msg):
     return jsonify({"ok": False, "error": msg}), 400
@@ -77,17 +136,26 @@ def options():
             ).all() if r[0]
         ]
 
+        database_updated_bys = [
+            r[0] for r in db.execute(
+                select(distinct(Dashboard.database_updated_by))
+                .where(Dashboard.database_updated_by.isnot(None))
+                .order_by(Dashboard.database_updated_by)
+            ).all() if r[0]
+        ]
+
         return jsonify({
             "ok": True,
             "categories": categories,
             "clients": clients,
             "created_bys": created_bys,
             "published_accounts": published_accounts,
-            "updated_bys": updated_bys,  # 🔹 NEW
-            "published_accounts": published_accounts  # 🔹 NEW
+            "updated_bys": updated_bys,
+            "database_updated_bys": database_updated_bys,
         })
     finally:
         db.close()
+
 
 
 @app.get("/api/dashboards")
@@ -99,6 +167,7 @@ def list_dashboards():
     category = request.args.get("category", "").strip()
     client = request.args.get("client", "").strip()
     created_by = request.args.get("created_by", "").strip()
+    database_updated_by = request.args.get("database_updated_by", "").strip()
     search = request.args.get("search", "").strip()
 
     db = SessionLocal()
@@ -110,6 +179,8 @@ def list_dashboards():
             q = q.where(Dashboard.client == client)
         if created_by:
             q = q.where(Dashboard.created_by == created_by)
+        if database_updated_by:
+            q = q.where(Dashboard.database_updated_by == database_updated_by)
         if search:
             q = q.where(Dashboard.topic.ilike(f"%{search}%"))
 
@@ -130,9 +201,12 @@ def list_dashboards():
                 "created_by": d.created_by,
                 "last_updated_date": d.last_updated_date.isoformat(),
                 "updated_by": d.updated_by,
+                "database_updated_by": d.database_updated_by,
                 "topic": d.topic,
                 "description": d.description,
                 "link": d.link,
+                "database_link": d.database_link or DEFAULT_DATABASE_LINK,
+                "refresh_times": parse_refresh_times(d.refresh_times),
                 "created_at": d.created_at.isoformat() if d.created_at else None,
                 "updated_at": d.updated_at.isoformat() if d.updated_at else None,
 
@@ -171,6 +245,12 @@ def create_dashboard():
     if not (link.startswith("http://") or link.startswith("https://")):
         return bad_request("link must start with http:// or https://")
 
+    database_link = str(payload.get("database_link", "")).strip() or DEFAULT_DATABASE_LINK
+    if not (database_link.startswith("http://") or database_link.startswith("https://")):
+        return bad_request("database_link must start with http:// or https://")
+
+    database_updated_by = str(payload.get("database_updated_by") or "").strip() or None
+
     db = SessionLocal()
     try:
         d = Dashboard(
@@ -184,6 +264,7 @@ def create_dashboard():
             created_by=payload["created_by"].strip(),
             last_updated_date=payload["last_updated_date"],
             updated_by=payload["updated_by"].strip(),
+            database_updated_by=database_updated_by,
 
             # 🔹 NEW
             published_account=payload["published_account"].strip(),
@@ -191,6 +272,7 @@ def create_dashboard():
             topic=payload["topic"].strip(),
             description=payload["description"].strip(),
             link=link,
+            database_link=database_link,
 
             user_id=payload["user_id"],
             user_first_name=payload.get("user_first_name"),
@@ -206,7 +288,6 @@ def create_dashboard():
         return jsonify({"ok": False, "error": "Database error"}), 500
     finally:
         db.close()
-
 
 @app.put("/api/dashboards/<int:dashboard_id>")
 def update_dashboard(dashboard_id):
@@ -233,14 +314,78 @@ def update_dashboard(dashboard_id):
         d.description = payload["description"].strip()
         d.last_updated_date = payload["last_updated_date"]
         d.updated_by = payload["updated_by"].strip()
+        if str(payload.get("created_by") or "").strip():
+            d.created_by = payload["created_by"].strip()
 
         # 🔹 NEW
         d.data_from = payload["data_from"]
         d.data_to = payload["data_to"]
         d.published_account = payload["published_account"].strip()
 
+        if "database_link" in payload:
+            database_link = str(payload.get("database_link", "")).strip() or DEFAULT_DATABASE_LINK
+            if not (database_link.startswith("http://") or database_link.startswith("https://")):
+                return bad_request("database_link must start with http:// or https://")
+            d.database_link = database_link
+
+        if "database_updated_by" in payload:
+            d.database_updated_by = str(payload.get("database_updated_by") or "").strip() or None
+
         db.commit()
         return jsonify({"ok": True})
+    finally:
+        db.close()
+
+
+@app.put("/api/dashboards/refresh-schedule")
+def update_refresh_schedule():
+    payload = request.get_json(silent=True) or {}
+    raw_times = payload.get("times", [])
+    apply_to = str(payload.get("apply_to", "all")).strip().lower()
+    dashboard_ids = payload.get("dashboard_ids", [])
+
+    if not isinstance(raw_times, list):
+        return bad_request("'times' must be a list")
+
+    cleaned_times = []
+    for t in raw_times:
+        val = str(t).strip()
+        if not TIME_RE.match(val):
+            return bad_request(f"Invalid time '{val}'. Expected HH:00 or HH:30 in 24h format.")
+        cleaned_times.append(val)
+    cleaned_times = sorted(set(cleaned_times))
+    serialized = json.dumps(cleaned_times) if cleaned_times else None
+
+    if apply_to not in ("all", "specific"):
+        return bad_request("'apply_to' must be 'all' or 'specific'")
+
+    db = SessionLocal()
+    try:
+        if apply_to == "all":
+            rows = db.execute(select(Dashboard)).scalars().all()
+        else:
+            if not isinstance(dashboard_ids, list) or len(dashboard_ids) == 0:
+                return bad_request("Please select at least one dashboard")
+            ids = []
+            for did in dashboard_ids:
+                try:
+                    ids.append(int(did))
+                except (ValueError, TypeError):
+                    return bad_request(f"Invalid dashboard id: {did}")
+            rows = db.execute(select(Dashboard).where(Dashboard.id.in_(ids))).scalars().all()
+
+        for d in rows:
+            d.refresh_times = serialized
+
+        db.commit()
+        return jsonify({
+            "ok": True,
+            "updated_count": len(rows),
+            "times": cleaned_times,
+        })
+    except Exception as e:
+        db.rollback()
+        return jsonify({"ok": False, "error": str(e)}), 500
     finally:
         db.close()
 
@@ -252,7 +397,7 @@ def delete_dashboard(dashboard_id):
         d = db.get(Dashboard, dashboard_id)
         if not d:
             return jsonify({"ok": False, "error": "Dashboard not found"}), 404
-
+            
         db.delete(d)
         db.commit()
         return jsonify({"ok": True})

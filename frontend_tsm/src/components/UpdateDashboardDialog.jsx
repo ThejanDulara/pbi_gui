@@ -1,12 +1,16 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "react-toastify";
 import { updateDashboard } from "../api/client";
+import DescriptionEditor, { combineDescription, parseDescription } from "./DescriptionEditor";
 
-export default function UpdateDashboardDialog({ open, onClose, dashboard, onUpdated,options }) {
+export default function UpdateDashboardDialog({ open, onClose, dashboard, onUpdated, options, user }) {
+    const isAdmin = Boolean(user?.isAdmin);
     const [form, setForm] = useState({
       description: "",
       last_updated_date: "",
+      created_by: "",
       updated_by: "",
+      database_updated_by: "",
       data_from: "",
       data_to: "",
       published_account: "",
@@ -20,14 +24,16 @@ export default function UpdateDashboardDialog({ open, onClose, dashboard, onUpda
         setForm({
           description: dashboard.description,
           last_updated_date: dashboard.last_updated_date,
-          updated_by: dashboard.updated_by,
+          created_by: isAdmin ? dashboard.created_by : "BA Team",
+          updated_by: isAdmin ? dashboard.updated_by : "BA Team",
+          database_updated_by: dashboard.database_updated_by || "",
           data_from: dashboard.data_from,
           data_to: dashboard.data_to,
           published_account: dashboard.published_account,
         });
       setErr("");
     }
-  }, [dashboard]);
+  }, [dashboard, isAdmin]);
 
   if (!open || !dashboard) return null;
 
@@ -43,8 +49,12 @@ export default function UpdateDashboardDialog({ open, onClose, dashboard, onUpda
       setErr("Last updated date is required");
       return;
     }
+    if (!form.created_by.trim()) {
+      setErr("PBI Created By field is required");
+      return;
+    }
     if (!form.updated_by.trim()) {
-      setErr("Updated by field is required");
+      setErr("PBI Updated By field is required");
       return;
     }
     if (!form.data_from || !form.data_to) {
@@ -59,7 +69,24 @@ export default function UpdateDashboardDialog({ open, onClose, dashboard, onUpda
 
     setSaving(true);
     try {
-      const res = await updateDashboard(dashboard.id, form);
+      const parsed = parseDescription(form.description);
+      const cleanedDescription = combineDescription(parsed.mainText, parsed.tablesText);
+      const finalCreatedBy =
+        !isAdmin && form.created_by.trim() === "BA Team"
+          ? dashboard.created_by
+          : form.created_by.trim();
+      const finalUpdatedBy =
+        !isAdmin && form.updated_by.trim() === "BA Team"
+          ? dashboard.updated_by
+          : form.updated_by.trim();
+
+      const res = await updateDashboard(dashboard.id, {
+        ...form,
+        created_by: finalCreatedBy,
+        updated_by: finalUpdatedBy,
+        database_updated_by: form.database_updated_by.trim() || null,
+        description: cleanedDescription,
+      });
       if (!res.ok) {
         setErr(res.error || "Failed to update dashboard");
         toast.error("Failed to update dashboard", { position: "top-right", autoClose: 3000 });
@@ -124,12 +151,9 @@ export default function UpdateDashboardDialog({ open, onClose, dashboard, onUpda
             <div style={styles.fieldLabel}>
               Description <span style={{ color: "#e53e3e" }}>*</span>
             </div>
-            <textarea
-              style={styles.textarea}
-              rows={4}
+            <DescriptionEditor
               value={form.description}
-              onChange={(e) => setForm({ ...form, description: e.target.value })}
-              placeholder="Update the dashboard description..."
+              onChange={(val) => setForm({ ...form, description: val })}
               disabled={saving}
             />
           </div>
@@ -173,12 +197,31 @@ export default function UpdateDashboardDialog({ open, onClose, dashboard, onUpda
 
             <div style={styles.formGroup}>
               <div style={styles.fieldLabel}>
-                Updated By <span style={{ color: "#e53e3e" }}>*</span>
+                PBI Created By <span style={{ color: "#e53e3e" }}>*</span>
               </div>
               <input
-                list="updated_bys"                 // 🔥 ADD
+                list="created_bys"
                 style={styles.input}
-                placeholder="Enter your name"
+                placeholder="Enter name"
+                value={form.created_by}
+                onChange={(e) => setForm({ ...form, created_by: e.target.value })}
+                disabled={saving}
+              />
+              <datalist id="created_bys">
+                {(options?.created_bys || []).map((x) => (
+                  <option key={x} value={x} />
+                ))}
+              </datalist>
+            </div>
+
+            <div style={styles.formGroup}>
+              <div style={styles.fieldLabel}>
+                PBI Updated By <span style={{ color: "#e53e3e" }}>*</span>
+              </div>
+              <input
+                list="updated_bys"
+                style={styles.input}
+                placeholder="Enter name"
                 value={form.updated_by}
                 onChange={(e) => setForm({ ...form, updated_by: e.target.value })}
                 disabled={saving}
@@ -188,6 +231,17 @@ export default function UpdateDashboardDialog({ open, onClose, dashboard, onUpda
                   <option key={x} value={x} />
                 ))}
               </datalist>
+            </div>
+
+            <div style={styles.formGroup}>
+              <div style={styles.fieldLabel}>Database Updated By</div>
+              <input
+                style={styles.input}
+                placeholder="Enter name"
+                value={form.database_updated_by}
+                onChange={(e) => setForm({ ...form, database_updated_by: e.target.value })}
+                disabled={saving}
+              />
             </div>
 
 

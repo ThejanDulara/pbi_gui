@@ -1,6 +1,8 @@
 from sqlalchemy import Column, Integer, String, Text, Date, DateTime, func
 from db import Base
 
+DEFAULT_DATABASE_LINK = "https://db.mtmgrouplk.agency/"
+
 class Dashboard(Base):
     __tablename__ = "dashboards"
 
@@ -20,6 +22,7 @@ class Dashboard(Base):
     created_by = Column(String(120), nullable=False)
     last_updated_date = Column(Date, nullable=False)
     updated_by = Column(String(120), nullable=False)
+    database_updated_by = Column(String(120), nullable=True, default=None)
 
     # 🔹 NEW
     published_account = Column(String(255), nullable=False)
@@ -27,6 +30,13 @@ class Dashboard(Base):
     topic = Column(String(200), nullable=False)
     description = Column(Text, nullable=False)
     link = Column(String(1000), nullable=False)
+    database_link = Column(
+        String(1000),
+        nullable=False,
+        default=DEFAULT_DATABASE_LINK,
+        server_default=DEFAULT_DATABASE_LINK,
+    )
+    refresh_times = Column(Text, nullable=True, default=None)
 
     created_at = Column(DateTime, nullable=False, server_default=func.now())
     updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())

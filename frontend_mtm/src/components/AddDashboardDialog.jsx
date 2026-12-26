@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "react-toastify";
 import { createDashboard } from "../api/client";
+import DescriptionEditor, { combineDescription, parseDescription } from "./DescriptionEditor";
 
 export default function AddDashboardDialog({ open, onClose, options, onCreated, user }) {
   const [form, setForm] = useState({
@@ -11,6 +12,7 @@ export default function AddDashboardDialog({ open, onClose, options, onCreated, 
     created_by: "",
     last_updated_date: "",
     updated_by: "",
+    database_updated_by: "",
     published_account: "",
     topic: "",
     description: "",
@@ -20,10 +22,22 @@ export default function AddDashboardDialog({ open, onClose, options, onCreated, 
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
 
-  const canSave = useMemo(
-    () => Object.values(form).every((v) => String(v).trim().length > 0),
-    [form]
-  );
+  const canSave = useMemo(() => {
+    const requiredKeys = [
+      "category",
+      "client",
+      "data_from",
+      "data_to",
+      "created_by",
+      "last_updated_date",
+      "updated_by",
+      "published_account",
+      "topic",
+      "description",
+      "link",
+    ];
+    return requiredKeys.every((k) => String(form[k] || "").trim().length > 0);
+  }, [form]);
 
   useEffect(() => {
     if (open) {
@@ -47,8 +61,12 @@ export default function AddDashboardDialog({ open, onClose, options, onCreated, 
 
     setSaving(true);
     try {
+      const parsed = parseDescription(form.description);
+      const cleanedDescription = combineDescription(parsed.mainText, parsed.tablesText);
       const payload = {
         ...form,
+        database_updated_by: form.database_updated_by.trim() || null,
+        description: cleanedDescription,
         user_id: user?.userId || "",
         user_first_name: user?.firstName || "",
         user_last_name: user?.lastName || ""
@@ -110,7 +128,7 @@ export default function AddDashboardDialog({ open, onClose, options, onCreated, 
           </div>
 
           <div style={styles.formRow}>
-            <Field label="Created By" required>
+            <Field label="PBI Created By" required>
               <input list="created_bys" style={styles.input}
                 value={form.created_by}
                 onChange={(e) => setField("created_by", e.target.value)}
@@ -120,7 +138,7 @@ export default function AddDashboardDialog({ open, onClose, options, onCreated, 
               </datalist>
             </Field>
 
-            <Field label="Updated By" required>
+            <Field label="PBI Updated By" required>
               <input
                 list="updated_bys"
                 style={styles.input}
@@ -133,7 +151,17 @@ export default function AddDashboardDialog({ open, onClose, options, onCreated, 
                 ))}
               </datalist>
             </Field>
+          </div>
 
+          <div style={{ marginBottom: 20 }}>
+            <Field label="Database Updated By">
+              <input
+                style={styles.input}
+                placeholder="Enter name"
+                value={form.database_updated_by}
+                onChange={(e) => setField("database_updated_by", e.target.value)}
+              />
+            </Field>
           </div>
 
           <Field label="Published Account (Email)" required>
@@ -190,9 +218,10 @@ export default function AddDashboardDialog({ open, onClose, options, onCreated, 
 
 
           <Field label="Description" required>
-            <textarea style={styles.textarea}
+            <DescriptionEditor
               value={form.description}
-              onChange={(e) => setField("description", e.target.value)}
+              onChange={(val) => setField("description", val)}
+              disabled={saving}
             />
           </Field>
 

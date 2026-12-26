@@ -1,9 +1,14 @@
 import React, { useEffect, useState } from "react";
 import AddDashboardDialog from "../components/AddDashboardDialog";
 import UpdateDashboardDialog from "../components/UpdateDashboardDialog";
+import RefreshScheduleDialog from "../components/RefreshScheduleDialog";
 import { getDashboards, getOptions, deleteDashboard } from "../api/client";
 import { checkAuth } from "../authCheck";
 import { toast } from "react-toastify";
+import { parseDescription, TABLES_CAPTION } from "../utils/descriptionFormat";
+import { getNextRefreshInfo } from "../utils/refreshSchedule";
+
+const DEFAULT_DATABASE_LINK = "https://db.mtmgrouplk.agency/";
 
 export default function DashboardsPage() {
   const [options, setOptions] = useState({ categories: [], clients: [], created_bys: [] });
@@ -13,6 +18,9 @@ export default function DashboardsPage() {
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [allDashboards, setAllDashboards] = useState([]);
+  const [now, setNow] = useState(() => new Date());
   const [selectedDashboard, setSelectedDashboard] = useState(null);
   const [search, setSearch] = useState("");
   const [user, setUser] = useState(null);
@@ -36,9 +44,17 @@ export default function DashboardsPage() {
     setLoading(false);
   };
 
+  const loadAllDashboards = async () => {
+    const res = await getDashboards({});
+    if (res.ok) setAllDashboards(res.items || []);
+  };
+
   useEffect(() => {
     loadOptions();
     loadAuth();
+    loadAllDashboards();
+    const timer = setInterval(() => setNow(new Date()), 60000);
+    return () => clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -75,9 +91,26 @@ export default function DashboardsPage() {
               Centralized library of Power BI dashboards with smart filtering.
             </p>
           </div>
-          <button style={R.primaryBtn} onClick={() => setDialogOpen(true)}>
-            + Add Dashboard
-          </button>
+          <div style={R.headerActions}>
+            {user?.isAdmin && (
+              <button
+                style={R.scheduleBtn}
+                onClick={() => {
+                  loadAllDashboards();
+                  setScheduleOpen(true);
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <polyline points="12 6 12 12 16 14"></polyline>
+                </svg>
+                <span>Auto Refresh Schedule</span>
+              </button>
+            )}
+            <button style={R.primaryBtn} onClick={() => setDialogOpen(true)}>
+              + Add Dashboard
+            </button>
+          </div>
         </div>
 
         {/* ===== FILTERS ===== */}
@@ -103,12 +136,14 @@ export default function DashboardsPage() {
               options={options.clients}
             />
 
-            <FilterSelect
-              label="Created By"
-              value={filters.created_by}
-              onChange={(v) => setFilters(p => ({ ...p, created_by: v }))}
-              options={options.created_bys}
-            />
+            {user?.isAdmin && (
+              <FilterSelect
+                label="PBI Created By"
+                value={filters.created_by}
+                onChange={(v) => setFilters(p => ({ ...p, created_by: v }))}
+                options={options.created_bys}
+              />
+            )}
           </div>
 
           <div style={R.filterFooter}>
@@ -138,6 +173,7 @@ export default function DashboardsPage() {
                 }}
                 user={user}
                 onDelete={handleDelete}
+                now={now}
               />
             ))
           )}
@@ -158,8 +194,22 @@ export default function DashboardsPage() {
         open={editOpen}
         dashboard={selectedDashboard}
         onClose={() => setEditOpen(false)}
-        onUpdated={loadDashboards}
-        options={options}   // 🔥 ADD THIS
+        onUpdated={() => {
+          loadDashboards();
+          loadAllDashboards();
+        }}
+        options={options}
+        user={user}
+      />
+
+      <RefreshScheduleDialog
+        open={scheduleOpen}
+        onClose={() => setScheduleOpen(false)}
+        dashboards={allDashboards}
+        onUpdated={() => {
+          loadDashboards();
+          loadAllDashboards();
+        }}
       />
     </section>
   );
@@ -195,7 +245,14 @@ function FilterSelect({ label, value, onChange, options }) {
   );
 }
 
-function DashboardCard({ d, onEdit, user, onDelete }) {
+function DashboardCard({ d, onEdit, user, onDelete, now }) {
+  const [expanded, setExpanded] = useState(false);
+  const [showHowTo, setShowHowTo] = useState(false);
+  const databaseLink = d.database_link || DEFAULT_DATABASE_LINK;
+  const { mainText, tablesText, hasTablesSection } = parseDescription(d.description);
+  const showTablesCallout = hasTablesSection && tablesText.trim().length > 0;
+  const nextRefresh = getNextRefreshInfo(d.refresh_times, now);
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(d.link);
@@ -208,59 +265,171 @@ function DashboardCard({ d, onEdit, user, onDelete }) {
   return (
     <div style={R.card}>
       <div style={R.cardHeader}>
-        <h3 style={R.cardTitle}>{d.topic}</h3>
-        <div style={R.badges}>
-          <span style={R.badge}>{d.category}</span>
-          <span style={R.badge}>{d.client}</span>
-        </div>
-      </div>
+        {/* Top Row: Topic on left, all action buttons on right */}
+        <div style={R.cardTopRow}>
+          <div style={R.cardHeaderLeft}>
+            <h3 style={R.cardTitle}>{d.topic}</h3>
 
-      <div style={R.cardBody}>
-        <p style={R.desc}>{d.description}</p>
+            <div style={R.badges}>
+              <span style={R.badge}>{d.category}</span>
+              <span style={R.badge}>{d.client}</span>
+              {nextRefresh && (
+                <span
+                  style={R.nextRefreshChip}
+                  title={`Scheduled refreshes: ${nextRefresh.allFormatted}`}
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <polyline points="12 6 12 12 16 14"></polyline>
+                  </svg>
+                  <span style={R.nextRefreshLabel}>Next Auto Refresh:</span>{" "}
+                  {nextRefresh.label}
+                </span>
+              )}
+            </div>
 
-        <div style={R.metaGrid}>
-          <Meta label="Created By" value={d.created_by} />
-          <Meta label="Updated By" value={d.updated_by} />
-          <Meta label="Last Updated" value={d.last_updated_date} />
+            <div style={R.subMetaRow}>
+              <span style={R.dataToChip}>
+                <span style={R.dataToLabel}>Data To:</span> {d.data_to}
+              </span>
 
-          {/* 🔹 NEW FIELDS */}
-          <Meta label="Data From" value={d.data_from} />
-          <Meta label="Data To" value={d.data_to} />
-          <Meta label="Published Account" value={d.published_account} />
-        </div>
+              <button
+                type="button"
+                style={R.detailsToggleBtn}
+                onClick={() => setExpanded((prev) => !prev)}
+                aria-expanded={expanded}
+              >
+                <span>{expanded ? "Hide Details" : "More Details"}</span>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{
+                    transform: expanded ? "rotate(180deg)" : "rotate(0deg)",
+                    transition: "transform 0.18s ease",
+                  }}
+                >
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
 
-      </div>
+              <button
+                type="button"
+                style={R.howToToggleBtn}
+                onClick={() => setShowHowTo((prev) => !prev)}
+                aria-expanded={showHowTo}
+              >
+                <span>{showHowTo ? "Hide Instructions" : "How to Update"}</span>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{
+                    transform: showHowTo ? "rotate(180deg)" : "rotate(0deg)",
+                    transition: "transform 0.18s ease",
+                  }}
+                >
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+            </div>
+          </div>
 
-      <div style={R.cardFooter}>
-        <span style={R.link} title={d.link}>{d.link}</span>
-
-        <div style={R.actions}>
-          <button style={R.secondaryBtnSmall} onClick={handleCopy}>
-            Copy Dashboard Link
-          </button>
-
-          <button style={R.secondaryBtnSmall} onClick={onEdit}>
-            Update
-          </button>
-
-          {/* Delete Button - only for Admin or Creator */}
-          {(user?.isAdmin || (user?.userId && String(user.userId) === String(d.user_id))) && (
+          <div style={R.topActions}>
             <button
-              style={{ ...R.secondaryBtnSmall, background: "#fff5f5", color: "#e53e3e", border: "1px solid #feb2b2" }}
-              onClick={() => onDelete(d.id)}
+              type="button"
+              style={R.dbAccessBtn}
+              onClick={() => window.open(databaseLink, "_blank", "noopener,noreferrer")}
+              title={databaseLink}
             >
-              Delete
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+              </svg>
+              <span>Click here to access Database</span>
             </button>
+
+            <button style={R.secondaryBtnCompact} onClick={handleCopy} title="Copy Dashboard Link">
+              Copy Dashboard Link
+            </button>
+
+            <button style={R.secondaryBtnCompact} onClick={onEdit}>
+              Update
+            </button>
+
+            {/* Delete Button - only for Admin or Creator */}
+            {(user?.isAdmin || (user?.userId && String(user.userId) === String(d.user_id))) && (
+              <button
+                style={{ ...R.secondaryBtnCompact, background: "#fff5f5", color: "#e53e3e", border: "1px solid #feb2b2" }}
+                onClick={() => onDelete(d.id)}
+              >
+                Delete
+              </button>
+            )}
+
+            <button
+              style={R.primaryBtnCompact}
+              onClick={() => window.open(d.link, "_blank", "noopener,noreferrer")}
+            >
+              Open
+            </button>
+          </div>
+        </div>
+
+        {/* Always-visible Important Tables Callout */}
+        {showTablesCallout && (
+          <div style={R.tablesCallout}>
+            <span style={R.tablesCalloutTitle}>{TABLES_CAPTION}</span>
+            <div style={R.tablesCalloutBody}>{tablesText}</div>
+          </div>
+        )}
+
+        {/* Collapsible How to Update Instructions */}
+        {showHowTo && (
+          <div style={R.howToBox}>
+            <div style={R.howToTitle}>How to update:</div>
+            <ol style={R.howToList}>
+              <li>Update the relevant tables in the database.</li>
+              <li>Click Update and enter your name and the latest date covered by the data.</li>
+              <li>Wait until the next scheduled refresh is complete, then click Open to access the Power BI dashboard and verify that it is up to date.</li>
+            </ol>
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible Details Section */}
+      {expanded && (
+        <div style={R.cardBody}>
+          {mainText && (
+            <div style={{ ...R.desc, whiteSpace: "pre-line" }}>{mainText}</div>
           )}
 
-          <button
-            style={R.primaryBtnSmall}
-            onClick={() => window.open(d.link, "_blank", "noopener,noreferrer")}
-          >
-            Open
-          </button>
+          <div style={R.metaGrid}>
+            <Meta label="PBI Created By" value={user?.isAdmin ? d.created_by : "BA Team"} />
+            <Meta label="PBI Updated By" value={user?.isAdmin ? d.updated_by : "BA Team"} />
+            <Meta label="Database Updated By" value={d.database_updated_by || "—"} />
+            <Meta label="Last Updated" value={d.last_updated_date} />
+            <Meta label="Data From" value={d.data_from} />
+            <Meta label="Data To" value={d.data_to} />
+            <Meta label="Published Account" value={d.published_account} />
+          </div>
+
+          <div style={R.expandedLinkRow}>
+            <span style={R.link} title={d.link}>{d.link}</span>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -299,6 +468,27 @@ const R = {
     boxShadow: "0 4px 14px rgba(0,0,0,0.06)",
   },
 
+  headerActions: {
+    display: "flex",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 10,
+  },
+
+  scheduleBtn: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 8,
+    padding: "13px 18px",
+    background: "#edf2f7",
+    color: "#2c5282",
+    border: "1px solid #bee3f8",
+    borderRadius: 30,
+    fontWeight: 700,
+    fontSize: 14,
+    cursor: "pointer",
+  },
+
   title: { fontSize: 26, fontWeight: 800, margin: 0 },
   subtitle: { color: "#4a5568", marginTop: 6 },
 
@@ -325,43 +515,234 @@ const R = {
     gap: 10,
   },
 
-  cardsGrid: { display: "grid", gap: 16 },
+  cardsGrid: { display: "grid", gap: 10 },
 
   card: {
     background: "#ffffff",
-    borderRadius: 16,
-    boxShadow: "0 6px 20px rgba(0,0,0,0.08)",
+    borderRadius: 14,
+    boxShadow: "0 4px 14px rgba(0,0,0,0.07)",
     overflow: "hidden",
   },
 
   cardHeader: {
-    padding: 16,
+    padding: "12px 16px",
+    background: "#f8fafc",
+  },
+
+  cardTopRow: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    flexWrap: "wrap",
+    gap: 10,
+  },
+
+  cardHeaderLeft: {
+    flex: "1 1 260px",
+    minWidth: 0,
+  },
+
+  topActions: {
+    display: "flex",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+
+  dbAccessBtn: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 6,
+    padding: "7px 12px",
+    background: "#ffffff",
+    color: "#2b6cb0",
+    border: "1px solid #90cdf4",
+    borderRadius: 999,
+    fontSize: 12,
+    fontWeight: 700,
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+    boxShadow: "0 1px 4px rgba(43, 108, 176, 0.12)",
+  },
+
+  secondaryBtnCompact: {
+    padding: "7px 11px",
     background: "#edf2f7",
+    color: "#2d3748",
+    border: "1px solid #cbd5e0",
+    borderRadius: 999,
+    fontSize: 12,
+    fontWeight: 700,
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+  },
+
+  primaryBtnCompact: {
+    padding: "7px 14px",
+    background: "#4299e1",
+    color: "white",
+    border: "none",
+    borderRadius: 999,
+    fontSize: 12,
+    fontWeight: 700,
+    cursor: "pointer",
+    whiteSpace: "nowrap",
   },
 
   cardTitle: {
     margin: 0,
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: 700,
+    color: "#1a202c",
   },
 
   badges: {
-    marginTop: 8,
+    marginTop: 6,
     display: "flex",
-    gap: 8,
+    alignItems: "center",
+    gap: 6,
     flexWrap: "wrap",
   },
 
   badge: {
-    padding: "6px 12px",
+    padding: "3px 10px",
     background: "#ffffff",
     borderRadius: 999,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: 700,
+    color: "#2d3748",
     border: "1px solid #cbd5e0",
   },
 
-  cardBody: { padding: 16 },
+  subMetaRow: {
+    marginTop: 8,
+    display: "flex",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 10,
+  },
+
+  dataToChip: {
+    fontSize: 12,
+    color: "#2d3748",
+    background: "#ebf8ff",
+    border: "1px solid #bee3f8",
+    padding: "3px 10px",
+    borderRadius: 8,
+    fontWeight: 600,
+  },
+
+  dataToLabel: {
+    color: "#2b6cb0",
+    fontWeight: 700,
+  },
+
+  nextRefreshChip: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 5,
+    fontSize: 11,
+    color: "#22543d",
+    background: "#f0fff4",
+    border: "1px solid #9ae6b4",
+    padding: "3px 10px",
+    borderRadius: 999,
+    fontWeight: 600,
+  },
+
+  nextRefreshLabel: {
+    color: "#276749",
+    fontWeight: 700,
+  },
+
+  detailsToggleBtn: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    padding: "3px 10px",
+    background: "transparent",
+    color: "#4a5568",
+    border: "1px solid #cbd5e0",
+    borderRadius: 8,
+    fontSize: 12,
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+
+  howToToggleBtn: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    padding: "3px 10px",
+    background: "#fff5f5",
+    color: "#c53030",
+    border: "1px solid #feb2b2",
+    borderRadius: 8,
+    fontSize: 12,
+    fontWeight: 700,
+    cursor: "pointer",
+  },
+
+  howToBox: {
+    marginTop: 10,
+    padding: "10px 14px",
+    background: "#fff5f5",
+    border: "1px solid #feb2b2",
+    borderLeft: "4px solid #e53e3e",
+    borderRadius: 8,
+    fontSize: 13,
+    color: "#742a2a",
+    lineHeight: 1.5,
+  },
+
+  howToTitle: {
+    fontWeight: 700,
+    marginBottom: 4,
+    color: "#9b2c2c",
+  },
+
+  howToList: {
+    margin: 0,
+    paddingLeft: 18,
+  },
+
+  cardBody: {
+    padding: "12px 16px 14px",
+    borderTop: "1px solid #e2e8f0",
+    background: "#ffffff",
+  },
+
+  tablesCallout: {
+    marginTop: 10,
+    padding: "8px 12px",
+    background: "#fffbeb",
+    border: "1px solid #f6e05e",
+    borderLeft: "4px solid #d69e2e",
+    borderRadius: 8,
+    fontSize: 13,
+    lineHeight: 1.45,
+  },
+
+  tablesCalloutTitle: {
+    display: "block",
+    fontWeight: 700,
+    color: "#975a16",
+    marginBottom: 2,
+  },
+
+  tablesCalloutBody: {
+    whiteSpace: "pre-line",
+    color: "#744210",
+    fontWeight: 500,
+  },
+
+  expandedLinkRow: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTop: "1px solid #edf2f7",
+    display: "flex",
+    alignItems: "center",
+  },
 
   desc: {
     color: "#4a5568",

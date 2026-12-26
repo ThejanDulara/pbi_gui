@@ -10,6 +10,7 @@ export async function getDashboards(filters = {}) {
   if (filters.category) params.set("category", filters.category);
   if (filters.client) params.set("client", filters.client);
   if (filters.created_by) params.set("created_by", filters.created_by);
+  if (filters.database_updated_by) params.set("database_updated_by", filters.database_updated_by);
   if (filters.search) params.set("search", filters.search);
 
 
@@ -38,6 +39,15 @@ export async function updateDashboard(id, payload) {
 export async function deleteDashboard(id) {
   const r = await fetch(`${API_BASE}/api/dashboards/${id}`, {
     method: "DELETE",
+  });
+  return r.json();
+}
+
+export async function updateRefreshSchedule(payload) {
+  const r = await fetch(`${API_BASE}/api/dashboards/refresh-schedule`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
   return r.json();
 }
